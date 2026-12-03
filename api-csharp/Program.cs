@@ -118,7 +118,6 @@ static async Task CreateTableAsync(IServiceProvider services, string schema, int
 }
 
 
-
 class User
 {
     public int Id { get; set; }
@@ -127,7 +126,6 @@ class User
     public string Username { get; set; } = ""; 
     public string Password { get; set; } = "";
 }
-
 
 record UserOut(int Id, string Name, string Email, string User)
 {
@@ -144,7 +142,6 @@ class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
 
     protected override void OnModelCreating(ModelBuilder model)
     {
-
         model.Entity<User>(e =>
         {
             e.ToTable("users");

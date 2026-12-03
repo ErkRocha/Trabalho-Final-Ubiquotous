@@ -71,7 +71,6 @@ fn hash_password(password: &str) -> String {
     hex::encode(Sha256::digest(password.as_bytes()))
 }
 
-
 fn validate(body: Result<Json<UserInput>, JsonRejection>) -> Result<ValidUser, ApiError> {
     let Json(input) = body.map_err(|_| ApiError::BadRequest("JSON inválido"))?;
     let field = |v: Option<String>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
@@ -165,6 +164,7 @@ fn env_or(key: &str, default: &str) -> String {
     env::var(key).unwrap_or_else(|_| default.to_owned())
 }
 
+
 async fn connect_and_migrate() -> PgPool {
     let schema = env_or("DB_SCHEMA", "api_rust");
     let pool_size: u32 = env_or("DB_POOL_SIZE", "20").parse().expect("DB_POOL_SIZE inválido");
@@ -175,6 +175,7 @@ async fn connect_and_migrate() -> PgPool {
         .database(&env_or("DB_NAME", "usersdb"))
         .username(&env_or("DB_USER", "postgres"))
         .password(&env_or("DB_PASSWORD", ""))
+        // cada conexão já nasce apontando para o schema desta API
         .options([("search_path", schema.as_str())]);
 
     for attempt in 1..=30 {

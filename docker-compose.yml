@@ -1,0 +1,77 @@
+# Sobe tudo com:  cp .env.example .env && docker compose up --build
+#
+# Cada API roda com ${REPLICAS} réplicas e o mesmo limite de CPU/memória por
+# réplica, para a comparação ser justa. O gateway é o único serviço exposto.
+
+x-api-env: &api-env
+  DB_HOST: postgres
+  DB_PORT: 5432
+  DB_NAME: ${POSTGRES_DB}
+  DB_USER: ${POSTGRES_USER}
+  DB_PASSWORD: ${POSTGRES_PASSWORD}
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
+  PORT: 8000
+
+x-api-common: &api-common
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+  deploy:
+    replicas: ${REPLICAS:-2}
+    resources:
+      limits:
+        cpus: "${API_CPUS:-1}"
+        memory: ${API_MEMORY:-512M}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    # 3 APIs x réplicas x pool estoura o padrão de 100 conexões
+    command: ["postgres", "-c", "max_connections=300"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api-rust:
+    <<: *api-common
+    build: ./api-rust
+    environment:
+      <<: *api-env
+      DB_SCHEMA: api_rust
+
+  api-csharp:
+    <<: *api-common
+    build: ./api-csharp
+    environment:
+      <<: *api-env
+      DB_SCHEMA: api_csharp
+
+  api-python:
+    <<: *api-common
+    build: ./api-python
+    environment:
+      <<: *api-env
+      DB_SCHEMA: api_py
+
+  gateway:
+    build: ./gateway
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      - api-rust
+      - api-csharp
+      - api-python
+
+volumes:
+  pgdata:

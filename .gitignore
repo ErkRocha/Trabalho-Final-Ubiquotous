@@ -13,3 +13,8 @@ artigo/*.blg
 artigo/*.synctex.gz
 # JMeter
 jmeter.log
+# Rust
+api-rust/target/
+# C#
+api-csharp/bin/
+api-csharp/obj/
