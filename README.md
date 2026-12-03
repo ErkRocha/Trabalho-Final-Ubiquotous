@@ -1,11 +1,49 @@
 # Trabalho Final — Ubiquitous: APIs e Testes de Desempenho
 
-Comparação de desempenho de **três APIs REST de usuários** (Rust, C# e Python) atrás de um gateway Nginx, com PostgreSQL, testes de carga/estresse no JMeter e artigo técnico em LaTeX (modelo UPF).
+Comparação de desempenho de **três APIs REST de usuários**, em Rust, C# e Python, atrás de um gateway Nginx com balanceamento `least_conn` e um banco PostgreSQL. As APIs foram submetidas a testes de carga e de estresse no Apache JMeter, e os resultados estão no artigo (modelo LaTeX da UPF) entregue junto com este projeto.
 
-- **Dupla:** Erik Ferreira Rocha (187360) · _[nome do colega] ([matrícula])_
-- **Prazo:** 03/12/2026, entrega no Moodle (projeto + artigo)
-- **Apresentação:** 5 minutos, focada nos resultados
-- **Artigo:** máximo de **4 páginas**, modelo LaTeX da UPF, compilando sem erros
+- **Dupla:** Erik Ferreira Rocha (187360) e Frederico L. Poerschke (189234)
+- **Disciplina:** Ubiquitous Computing: Clouds, IoT e Smart Environments — UPF
+- **Entrega:** 03/12/2026, no Moodle (projeto e artigo)
+
+---
+
+## Como rodar
+
+Só é preciso ter o Docker (com o Compose) instalado.
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+Isso sobe o PostgreSQL, **2 réplicas de cada API** e o gateway. Tudo é acessado pelo gateway, na porta **8080**:
+
+| Prefixo | API |
+|---|---|
+| `http://localhost:8080/rust/` | Rust (Axum + SQLx) |
+| `http://localhost:8080/cs/` | C# (ASP.NET Core + EF Core) |
+| `http://localhost:8080/py/` | Python (FastAPI + SQLAlchemy) |
+
+Exemplos:
+
+```bash
+curl -X POST localhost:8080/rust/users -H "Content-Type: application/json" \
+  -d '{"name":"Teste","email":"t@t.com","user":"teste","password":"123"}'
+curl localhost:8080/rust/users
+curl localhost:8080/cs/users
+curl localhost:8080/py/users
+```
+
+Para conferir o contrato inteiro de uma API (21 verificações de status, JSON e validações):
+
+```bash
+tests/scripts/testar-contrato.sh http://localhost:8080/py     # ou /rust, /cs
+```
+
+> Se a porta 8080 já estiver ocupada na sua máquina, troque o mapeamento `ports` do serviço `gateway` no `docker-compose.yml`.
+
+Para derrubar tudo e apagar o banco: `docker compose down -v`.
 
 ---
 
@@ -21,7 +59,7 @@ Comparação de desempenho de **três APIs REST de usuários** (Rust, C# e Pytho
       /rust/...     │ /cs/...         /py/...
      ┌──────────────┼───────────────────┐
      ▼              ▼                   ▼
- api-rust (xN)  api-csharp (xN)   api-python (xN)
+ api-rust (x2)  api-csharp (x2)   api-python (x2)
      └──────────────┼───────────────────┘
                     ▼
               ┌───────────┐
@@ -29,25 +67,64 @@ Comparação de desempenho de **três APIs REST de usuários** (Rust, C# e Pytho
               └───────────┘
 ```
 
-### Decisões tomadas
+### Decisões
 
 | Item | Decisão | Por quê |
 |---|---|---|
-| Opção do trabalho | **A**: três linguagens | Diferença de desempenho mais visível entre runtimes |
-| Linguagens | Rust, C#, Python | Três modelos de execução distintos: nativo sem garbage collector (Rust), runtime gerenciado com JIT (C#/.NET) e interpretado (Python) |
-| Frameworks | Rust: **Axum + SQLx** · C#: **ASP.NET Core Minimal API + EF Core** · Python: **FastAPI + SQLAlchemy** (Uvicorn) | Frameworks web mais usados de cada linguagem, todos com criação automática de tabela |
-| Banco | 1 container Postgres, banco `usersdb` | Ambiente simples, um ponto só de configuração |
-| Isolamento | **1 schema por API** (`api_rust`, `api_csharp`, `api_py`) | Atende ao enunciado e evita que os ORMs disputem a mesma tabela |
-| Gateway | **Nginx** | Leve, muito documentado, não vira gargalo |
-| Balanceamento | **least_conn** | Manda pra réplica com menos conexões ativas e se adapta quando uma instância engasga no estresse |
+| Opção do trabalho | **A**: três linguagens | Mostra melhor a diferença entre modelos de execução |
+| Linguagens | Rust, C#, Python | Nativo sem coletor de lixo (Rust), runtime gerenciado com JIT (C#) e interpretado (Python) |
+| Frameworks | Rust: **Axum + SQLx** · C#: **ASP.NET Core Minimal API + EF Core** · Python: **FastAPI + SQLAlchemy** (Uvicorn) | Frameworks web mais usados de cada linguagem |
+| Banco | 1 contêiner PostgreSQL, banco `usersdb` | Um ponto só de configuração |
+| Isolamento | **1 schema por API** (`api_rust`, `api_csharp`, `api_py`) | Cada API tem o seu esquema, como pede o enunciado |
+| Criação da tabela | Cada API cria a tabela `users` ao iniciar, antes de abrir a porta, e tenta de novo (2 s) se falhar | Duas réplicas podem subir ao mesmo tempo, e o banco pode não estar pronto |
+| Gateway | **Nginx** | Leve e bem documentado |
+| Balanceamento | **`least_conn`** | Envia cada requisição à réplica com menos requisições em andamento. As requisições não custam o mesmo (listar é mais caro que buscar por id), e o `ip_hash` mandaria tudo para uma réplica, já que o JMeter usa um só IP |
 | Roteamento | Por prefixo: `/rust/`, `/cs/`, `/py/` | O gateway corta o prefixo, então as APIs só conhecem `/users` |
+| Senha | **SHA-256** (hex), igual nas três | Mesmo custo de escrita nas três linguagens (bcrypt dominaria o `POST`/`PUT`) |
+| Réplicas | **2 por API**, cada uma com **1 CPU e 512 MB** | Mesmos recursos para todas |
+| Workers do Python | **1 por réplica** | Combina com o limite de 1 CPU por réplica |
+| Pool de conexões | 20 por réplica; PostgreSQL com `max_connections=300` | 3 APIs × 2 réplicas × 20 = 120 conexões, acima do padrão de 100 |
+| Mensageria | **Não há broker** | A comunicação é síncrona, por HTTP/JSON |
 
-### Decisões pendentes
+---
 
-- [ ] **Workers do Python.** Por padrão o Uvicorn roda 1 processo e usa só 1 núcleo de CPU, enquanto Rust (Tokio) e C# (Kestrel) usam todos os núcleos sozinhos. Definir quantos workers usar (ex.: `--workers` igual ao nº de núcleos) e citar isso no artigo para a comparação ser justa.
-- [ ] **Senha: hash ou texto?** Atenção: bcrypt é lento de propósito e tem desempenho diferente em cada linguagem, então dominaria os resultados do `POST`/`PUT`. Opções: (a) texto puro, (b) SHA-256 simples nas três, (c) bcrypt com o **mesmo custo** nas três, discutindo o impacto no artigo. Seja qual for a escolha, ela precisa ser **igual nas três APIs**.
-- [ ] **Número de réplicas** por API no compose (sugestão: 2 ou 3), igual para todas.
-- [ ] Perguntar ao professor se a "mensageria" citada na seção Implementação do artigo é obrigatória (não aparece em nenhum outro requisito).
+## Contrato da API (igual nas três)
+
+Todas as APIs escutam na porta **8000** dentro do contêiner:
+
+| Método | Rota | Corpo | Sucesso | Erros |
+|---|---|---|---|---|
+| `POST` | `/users` | `{name, email, user, password}` | `201` + usuário criado | `400` dados inválidos |
+| `GET` | `/users` | — | `200` + lista (ordenada por `id`) | — |
+| `GET` | `/users/{id}` | — | `200` + usuário | `404` |
+| `PUT` | `/users/{id}` | `{name, email, user, password}` | `200` + usuário atualizado | `400`, `404` |
+| `DELETE` | `/users/{id}` | — | `204` | `404` |
+
+- **Validação (400):** os quatro campos são obrigatórios e não podem ser vazios (nome, e-mail e usuário são aparados antes), o e-mail precisa ter `@`, os valores têm de ser texto, o JSON tem de ser válido e o `Content-Type` tem de ser `application/json`.
+- **Id não numérico** (`/users/abc`) responde `404`, igual a um id que não existe.
+- **Erros** vêm como `{"error": "mensagem"}`.
+- **A resposta nunca devolve `password`.** Os campos são `id`, `name`, `email` e `user`.
+
+Tabela `users` (no schema de cada API):
+
+| Campo | Tipo | Observação |
+|---|---|---|
+| `id` | inteiro, PK, auto incremento | |
+| `name` | texto | |
+| `email` | texto | |
+| `username` | texto | No JSON o campo se chama `user`; no banco é `username`, porque `user` é palavra reservada no Postgres |
+| `password` | texto | Hash SHA-256 |
+
+**Variáveis de ambiente** (as mesmas nas três APIs; o Compose já define todas):
+
+```
+DB_HOST=postgres        DB_PORT=5432          DB_NAME=usersdb
+DB_USER=...             DB_PASSWORD=...       DB_SCHEMA=api_rust | api_csharp | api_py
+DB_POOL_SIZE=20         PORT=8000
+WORKERS=1               # só na API Python (processos do Uvicorn)
+```
+
+No `.env`: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REPLICAS` (réplicas por API), `DB_POOL_SIZE`, `API_CPUS` e `API_MEMORY` (limites de cada réplica).
 
 ---
 
@@ -56,168 +133,62 @@ Comparação de desempenho de **três APIs REST de usuários** (Rust, C# e Pytho
 ```
 ubiquitous-apis/
 ├── README.md
+├── NOTAS-APIS.md             # decisões de implementação, em detalhe
 ├── docker-compose.yml        # sobe tudo com `docker compose up`
-├── .env.example              # credenciais do Postgres, nº de réplicas
-├── .gitignore
+├── .env.example              # credenciais do Postgres, réplicas, limites
 │
-├── db/
-│   └── init.sql              # cria os 3 schemas na primeira subida
+├── db/init.sql               # cria os 3 schemas na primeira subida
+├── gateway/                  # Nginx: Dockerfile + nginx.conf (least_conn, rotas por prefixo)
 │
-├── gateway/
-│   ├── Dockerfile            # FROM nginx + COPY nginx.conf
-│   └── nginx.conf            # upstreams (least_conn) + rotas /rust /cs /py
-│
-├── api-rust/
-│   ├── Dockerfile            # build multi-stage (cargo build --release)
-│   └── ...                   # Axum + SQLx (migrations rodam na inicialização)
-├── api-csharp/
-│   ├── Dockerfile            # build multi-stage (sdk → aspnet runtime)
-│   └── ...                   # ASP.NET Core Minimal API + EF Core (EnsureCreated)
-├── api-python/
-│   ├── Dockerfile
-│   └── ...                   # FastAPI + SQLAlchemy (create_all) + Uvicorn
+├── api-rust/                 # Axum + SQLx          (Cargo.toml, src/main.rs, Dockerfile)
+├── api-csharp/               # ASP.NET Core + EF    (ApiCsharp.csproj, Program.cs, Dockerfile)
+├── api-python/               # FastAPI + SQLAlchemy (requirements.txt, app/, Dockerfile)
 │
 ├── tests/
-│   ├── jmeter/               # planos .jmx (carga e estresse)
-│   ├── scripts/              # coleta de CPU/memória (docker stats)
-│   └── resultados/           # CSVs e relatórios gerados por API
-│
-└── artigo/
-    ├── main.tex              # modelo LaTeX da UPF
-    ├── referencias.bib
-    └── figuras/              # gráficos dos testes
+│   ├── jmeter/users-api.jmx  # plano único de carga e estresse
+│   ├── scripts/              # execução, coleta de CPU/memória, resumo e gráficos
+│   └── resultados/           # resumo.csv e stats de cada API
+└── artigo/                   # fonte LaTeX (modelo UPF), figuras e tabela (no zip de entrega, o artigo vai à parte, no Relatório)
 ```
 
 ---
 
-## Contrato da API (igual nas três)
+## Testes de desempenho
 
-Todas as APIs escutam na porta **8000** dentro do container e expõem exatamente isto:
+**Ferramenta:** Apache JMeter 5.6.3 (precisa de Java). Cada API é testada sozinha, pelo gateway, nas mesmas condições.
 
-| Método | Rota | Corpo | Sucesso | Erros |
-|---|---|---|---|---|
-| `POST` | `/users` | `{name, email, user, password}` | `201` + usuário criado | `400` dados inválidos |
-| `GET` | `/users` | — | `200` + lista | — |
-| `GET` | `/users/{id}` | — | `200` + usuário | `404` |
-| `PUT` | `/users/{id}` | `{name, email, user, password}` | `200` + usuário atualizado | `400`, `404` |
-| `DELETE` | `/users/{id}` | — | `204` | `404` |
+**Cenário.** Cada usuário virtual repete, sem pausa: `POST` → `GET /users/{id}` → `GET /users` → `GET /users/{id}` → `GET /users/{id}` → `PUT` → `GET /users/{id}` → `DELETE` (5 leituras e 3 escritas). O `DELETE` final mantém a tabela pequena durante o teste.
 
-**Tabela `users`** (dentro do schema de cada API):
-
-| Campo | Tipo | Observação |
+| Teste | Usuários simultâneos | Duração por nível |
 |---|---|---|
-| `id` | inteiro, PK, auto incremento | |
-| `name` | texto | |
-| `email` | texto | |
-| `user` | texto | `user` é palavra reservada no Postgres: usar aspas no SQL ou mapear para a coluna `username` no ORM |
-| `password` | texto | ver decisão pendente sobre hash |
+| **Carga** | 5, 10, 25, 50, 100, 200 | 60 s (os 10 s de subida são descartados) |
+| **Estresse** | 300, 500, 800, 1.200, 1.600 | 60 s; para se os erros passarem de 20% |
 
-**A resposta nunca devolve o campo `password`.** Combinar isso igual nas três.
+Antes de cada API as réplicas são reiniciadas e aquecidas por 20 s, e a tabela é esvaziada a cada nível. CPU e memória vêm do `docker stats`, somadas nas 2 réplicas (100% = 1 núcleo, então o máximo é 200%).
 
-**Variáveis de ambiente** (mesmas nas três APIs):
+**Resultados com 200 usuários** (carga):
 
-```
-DB_HOST=postgres
-DB_PORT=5432
-DB_NAME=usersdb
-DB_USER=...
-DB_PASSWORD=...
-DB_SCHEMA=api_rust | api_csharp | api_py
-PORT=8000
-```
+| API | Tempo médio | Vazão | Erros | CPU | Memória | Saturação (vazão para de crescer) |
+|---|---:|---:|---:|---:|---:|---|
+| Rust | 25,8 ms | 7.732 req/s | 0% | 173% | 13 MiB | ≈ 50 usuários |
+| C# | 36,6 ms | 5.446 req/s | 0% | 188% | 194 MiB | ≈ 50 usuários |
+| Python | 235,2 ms | 847 req/s | 0% | 188% | 123 MiB | ≈ 5–10 usuários |
 
----
+Nenhuma API teve erros até 1.600 usuários. A saturação aparece como vazão que deixa de crescer e tempo de resposta que sobe na mesma proporção dos usuários. Os detalhes, os gráficos e a discussão estão no artigo.
 
-## Como rodar
+**Distribuição do `least_conn`** (30 s, 50 usuários, contada no log do Nginx): Python 50,0% / 50,0%, Rust 50,1% / 49,9%, C# 56% / 44%. Dados em `tests/resultados/balanceamento.csv`.
+
+### Reproduzindo os testes
+
+Com o ambiente de pé (`docker compose up -d --build`) e o JMeter instalado:
 
 ```bash
-cp .env.example .env
-docker compose up --build
+export JMETER=/caminho/para/apache-jmeter-5.6.3/bin/jmeter
+tests/scripts/rodar-teste.sh py carga          # ou rust | cs  e  carga | estresse
+tests/scripts/rodar-tudo.sh                    # as 6 baterias em sequência (~50 min)
+python tests/scripts/gerar-graficos.py         # figuras e tabela do artigo (precisa de matplotlib)
 ```
 
-Testes rápidos pelo gateway:
+Os scripts são `bash` (no Windows, use o Git Bash). Os resultados de cada nível ficam em `tests/resultados/<api>/<carga|estresse>/resumo.csv`; o `rodar-teste.sh` também grava os dados brutos do JMeter (`.jtl`, muito grandes) nessa pasta, e eles não são versionados. O JMeter acessa o gateway em `::1` (IPv6) por padrão; para usar outro endereço, defina `GATEWAY_HOST`.
 
-```bash
-curl -X POST localhost:8080/rust/users -H "Content-Type: application/json" \
-  -d '{"name":"Teste","email":"t@t.com","user":"teste","password":"123"}'
-curl localhost:8080/rust/users
-curl localhost:8080/cs/users
-curl localhost:8080/py/users
-```
-
----
-
-## Checklist do que precisa ser feito
-
-Coluna **Quem**: preencher com Erik / colega. Sugestão de divisão: Rust é a que mais demora, então quem pegar Rust fica só com ela, e o outro faz C# e Python; infra e testes com um, artigo com o outro, e os dois revisam tudo.
-
-### 1. Base do projeto
-| ✓ | Tarefa | Quem |
-|---|---|---|
-| [ ] | Criar repositório e convidar o colega | |
-| [ ] | Fechar as decisões pendentes acima | ambos |
-| [ ] | `db/init.sql` criando os 3 schemas | |
-| [ ] | `docker-compose.yml` com só o Postgres subindo | |
-| [ ] | `.env.example` e `.gitignore` | |
-
-### 2. APIs
-| ✓ | Tarefa | Quem |
-|---|---|---|
-| [ ] | API Rust (Axum + SQLx): CRUD + criação automática da tabela + Dockerfile | |
-| [ ] | API C# (ASP.NET Core + EF Core): CRUD + criação automática da tabela + Dockerfile | |
-| [ ] | API Python (FastAPI + SQLAlchemy): CRUD + criação automática da tabela + Dockerfile, com workers definidos | |
-| [ ] | Conferir que as três seguem **exatamente** o contrato acima (status codes, JSON, sem `password` na resposta) | ambos |
-
-### 3. Gateway e escalabilidade
-| ✓ | Tarefa | Quem |
-|---|---|---|
-| [ ] | `gateway/nginx.conf` com 3 upstreams `least_conn` e rotas por prefixo | |
-| [ ] | `gateway/Dockerfile` | |
-| [ ] | Réplicas das APIs no compose (`deploy.replicas`) | |
-| [ ] | Validar que `docker compose up` sobe **tudo** do zero, sem passo manual | ambos |
-| [ ] | Confirmar que o balanceamento distribui (ex.: logs mostrando réplicas diferentes atendendo) | |
-
-### 4. Testes de desempenho
-| ✓ | Tarefa | Quem |
-|---|---|---|
-| [ ] | Definir o cenário: mix de operações (ex.: 70% leitura, 30% escrita) e duração | ambos |
-| [ ] | Plano JMeter de **carga**: usuários subindo aos poucos (ex.: 10 → 50 → 100 → 200) | |
-| [ ] | Plano JMeter de **estresse**: subir até saturar (erros sobem ou tempo explode) | |
-| [ ] | Script que grava `docker stats` em arquivo durante o teste (CPU e memória) | |
-| [ ] | Rodar carga e estresse para **cada API separadamente**, nas mesmas condições | |
-| [ ] | Limpar a tabela entre execuções para comparar de forma justa | |
-| [ ] | Salvar os resultados em `tests/resultados/<api>/` | |
-
-Métricas obrigatórias: **tempo médio de resposta · throughput (req/s) · % de erros · CPU · memória**.
-
-### 5. Artigo (LaTeX UPF, máx. 4 páginas)
-| ✓ | Tarefa | Quem |
-|---|---|---|
-| [ ] | Baixar o modelo LaTeX da UPF para `artigo/` e confirmar que compila | |
-| [ ] | Gerar gráficos (tempo médio × usuários, throughput × usuários, CPU/memória) | |
-| [ ] | 1. Introdução: contexto e objetivos | |
-| [ ] | 2. Implementação: APIs, banco/schemas, gateway e justificativa do least_conn | |
-| [ ] | 3. Testes e Resultados: cenários, tabelas, gráficos, ponto de saturação | |
-| [ ] | 4. Conclusão: comparação final e lições aprendidas | |
-| [ ] | 5. Referências em ABNT | |
-| [ ] | Revisar o limite de 4 páginas e compilar o PDF final sem erros | ambos |
-
-### 6. Entrega
-| ✓ | Tarefa | Quem |
-|---|---|---|
-| [ ] | Slides de 5 minutos (arquitetura → resultados → conclusão) | |
-| [ ] | Ensaiar a apresentação cronometrada | ambos |
-| [ ] | Enviar no Moodle: projeto (zip/link do repo) + PDF do artigo | |
-
----
-
-## Cronograma
-
-| Dia | Meta |
-|---|---|
-| Qui 26/11 – Sex 27/11 | Decisões fechadas, Postgres no compose, 1ª API rodando |
-| Sáb 28/11 | 2ª e 3ª APIs, gateway com réplicas, `docker compose up` completo |
-| Dom 29/11 | Planos do JMeter prontos e primeira rodada de testes |
-| Seg 30/11 | Refazer testes problemáticos, gerar tabelas e gráficos |
-| Ter 01/12 – Qua 02/12 | Escrever e revisar o artigo |
-| Qua 03/12 | Slides, ensaio e **entrega** |
+**Limitações:** cada nível foi medido uma vez, e o JMeter, o gateway, o banco e as APIs rodaram no mesmo computador (AMD Ryzen 5 5600, 16 GB, Windows 11, Docker Desktop). Os valores absolutos valem para esse ambiente; a comparação entre as APIs vale porque todas foram medidas nas mesmas condições.

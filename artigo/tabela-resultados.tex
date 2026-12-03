@@ -1,0 +1,28 @@
+\begin{table}[t]
+\centering
+\caption{Resultados por API e número de usuários simultâneos (TM: tempo médio; V: vazão; CPU e memória somadas nas 2 réplicas).}
+\label{tab:resultados}
+\footnotesize
+\begin{tabular}{llrrrrr}
+\hline
+API & Usuários & TM (ms) & V (req/s) & Erros (\%) & CPU (\%) & Mem. (MiB) \\ \hline
+Rust & 10 & 2.5 & 3956 & 0.0 & 73 & 7 \\
+Rust & 100 & 12.6 & 7914 & 0.0 & 173 & 11 \\
+Rust & 200 & 25.8 & 7732 & 0.0 & 173 & 13 \\
+Rust & 800 & 107.1 & 7442 & 0.0 & 179 & 30 \\
+Rust & 1600 & 218.0 & 7276 & 0.0 & 173 & 55 \\
+\hline
+C# & 10 & 2.8 & 3489 & 0.0 & 154 & 161 \\
+C# & 100 & 17.6 & 5649 & 0.0 & 187 & 183 \\
+C# & 200 & 36.6 & 5446 & 0.0 & 188 & 194 \\
+C# & 800 & 153.0 & 5204 & 0.0 & 191 & 225 \\
+C# & 1600 & 357.1 & 4435 & 0.0 & 190 & 274 \\
+\hline
+Python & 10 & 12.2 & 812 & 0.0 & 188 & 107 \\
+Python & 100 & 112.4 & 888 & 0.0 & 189 & 117 \\
+Python & 200 & 235.2 & 847 & 0.0 & 188 & 123 \\
+Python & 800 & 1007.0 & 781 & 0.0 & 192 & 142 \\
+Python & 1600 & 2091.5 & 737 & 0.0 & 188 & 168 \\
+\hline
+\end{tabular}
+\end{table}

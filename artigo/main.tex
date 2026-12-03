@@ -1,0 +1,367 @@
+\documentclass[12pt]{article}
+\usepackage{sbc-template}
+\usepackage{graphicx,url}
+\usepackage[brazil]{babel}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{float}
+\usepackage{multirow}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
+
+\sloppy
+
+% =====================================================================
+%  PENDÊNCIAS: o que ainda depende de você aparece em VERMELHO enquanto
+%  \rascunhotrue estiver ativo. Quando resolver tudo, troque a linha
+%  abaixo por \rascunhofalse e o PDF sai todo em preto.
+%  Para achar o que falta:  grep -n preencher main.tex
+% =====================================================================
+\newif\ifrascunho
+\rascunhotrue
+
+\ifrascunho
+  \newcommand{\preencher}[1]{\textcolor{red}{#1}}
+\else
+  \newcommand{\preencher}[1]{#1}
+\fi
+% os gráficos agora usam os dados reais: a marca "EXEMPLO" não existe mais
+\newcommand{\marcaexemplo}{}
+
+% citações no formato ABNT: (AUTOR, ano)
+\makeatletter
+\def\@cite#1#2{({#1\if@tempswa , #2\fi})}
+\makeatother
+
+\pgfplotsset{
+  grafico/.style={
+    width=7.4cm, height=5.2cm,
+    xlabel={Usuários simultâneos}, xtick=data,
+    grid=major, grid style={gray!25},
+    legend style={font=\scriptsize, at={(0.02,0.98)}, anchor=north west},
+    tick label style={font=\scriptsize}, label style={font=\footnotesize},
+    /pgf/number format/1000 sep={.},
+    every axis plot/.append style={thick, mark size=1.8pt},
+  },
+}
+
+\title{Comparação de Desempenho de APIs REST em Rust, C\# e Python com
+  Balanceamento de Carga e PostgreSQL}
+
+\author{Erik Ferreira Rocha\inst{1}, Frederico L. Poerschke\inst{1}}
+
+\address{Instituto de Tecnologia -- Universidade de Passo Fundo (UPF)\\
+  Passo Fundo -- RS -- Brasil
+  \email{{187360@upf.br, 189234@upf.br}}
+}
+
+\begin{document}
+
+% Header
+\begin{table}[H]
+    \begin{center}
+    \begin{tabular}{c l}
+    \multirow{2}{*}{
+    \includegraphics[scale=0.25]{logo.png}}
+        & \textbf{{\Large Universidade de Passo Fundo - UPF}}\\
+        & \textbf{Instituto de Tecnologia - ITEC} \\
+        & Ubiquitous Computing: Clouds, Iot e Smart Environments
+    \end{tabular}
+    \par\vspace{45pt}
+    \maketitle
+    \end{center}
+\end{table}
+% Header
+
+\begin{abstract}
+  This paper compares three implementations of the same REST user API, written
+  in Rust (Axum), C\# (ASP.NET Core) and Python (FastAPI). All of them use
+  PostgreSQL, run in Docker containers and sit behind an Nginx gateway with the
+  least-connections algorithm. We ran load and stress tests with Apache JMeter
+  and measured response time, throughput, error rate, CPU and memory. Rust
+  reached about 7.9 thousand requests per second and C\# about 5.7 thousand,
+  while Python stayed around 0.9 thousand and stopped scaling at no more than
+  10 simultaneous users. No API returned errors up to 1,600 users, so the limit
+  showed up as throughput that stopped growing and response times that kept
+  rising, not as failures.
+\end{abstract}
+
+\begin{resumo}
+  Este artigo compara três implementações da mesma API REST de usuários, em
+  Rust (Axum), C\# (ASP.NET Core) e Python (FastAPI). Todas usam PostgreSQL,
+  rodam em contêineres Docker e ficam atrás de um gateway Nginx com o algoritmo
+  de menor número de conexões. Fizemos testes de carga e de estresse no Apache
+  JMeter e medimos tempo de resposta, vazão, taxa de erros, CPU e memória. A
+  Rust alcançou cerca de 7,9 mil requisições por segundo e a C\# cerca de
+  5,7 mil, enquanto a Python ficou em torno de 0,9 mil e parou de escalar com
+  no máximo 10 usuários simultâneos. Nenhuma API retornou erros até 1.600
+  usuários, então o limite apareceu como uma vazão que deixou de crescer e um
+  tempo de resposta que continuou subindo, e não como falhas.
+\end{resumo}
+
+\section{Introdução}
+
+APIs REST \cite{fielding:2000} são muito usadas para expor dados em sistemas
+distribuídos. A linguagem e o \textit{framework} escolhidos influenciam
+quantas requisições cada instância consegue atender e quanto de CPU e memória
+ela gasta. Neste trabalho implementamos a mesma API de usuários em três
+linguagens com formas diferentes de execução: Rust, compilada para código
+nativo e sem coletor de lixo; C\#, que roda em um \textit{runtime} gerenciado
+com compilação JIT; e Python, interpretada. Comparamos o desempenho, a
+escalabilidade e a integração com o banco, usando a mesma infraestrutura e os
+mesmos testes. Os objetivos são medir, em cada API, o tempo médio de resposta,
+a vazão, a taxa de erros e o uso de CPU e memória com um número crescente de
+usuários, e encontrar o ponto em que cada uma deixa de acompanhar a carga.
+
+\section{Implementação}
+
+As três APIs seguem o mesmo contrato: \texttt{POST /users} (201),
+\texttt{GET /users} (200) e \texttt{GET}, \texttt{PUT} e
+\texttt{DELETE /users/\{id\}} (200, 200 e 204, ou 404 se o usuário não
+existe). Dados inválidos retornam 400. A resposta nunca traz a senha, que é
+guardada como \textit{hash} SHA-256 nas três APIs, para que o custo das
+escritas seja o mesmo. A Tabela~\ref{tab:apis} resume as tecnologias:
+Axum \cite{axum:2025}, ASP.NET Core \cite{aspnet:2025} e FastAPI
+\cite{fastapi:2025}.
+
+\begin{table}[ht]
+\centering
+\caption{Tecnologias de cada API}
+\label{tab:apis}
+\small
+\begin{tabular}{llll}
+\toprule
+ & \textbf{Rust} & \textbf{C\#} & \textbf{Python} \\
+\midrule
+\textit{Framework} & Axum 0.7 & ASP.NET Core 8 (Minimal API) & FastAPI 0.115 \\
+Acesso ao banco & SQLx 0.8 & EF Core 8 + Npgsql & SQLAlchemy 2.0 \\
+Servidor & Hyper/Tokio & Kestrel & Uvicorn, 1 \textit{worker} \\
+Execução & nativa & JIT, GC de servidor & interpretada \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Banco de dados.} Um único contêiner PostgreSQL \cite{postgres:2025}
+hospeda o banco \texttt{usersdb}, com um \textit{schema} para cada API
+(\texttt{api\_rust}, \texttt{api\_csharp} e \texttt{api\_py}), criados por um
+\textit{script} SQL na primeira subida do contêiner. Cada API abre suas
+conexões com o seu \textit{schema} definido no \texttt{search\_path} e, por
+isso, consulta a tabela \texttt{users} sem prefixo. A própria API cria a tabela
+ao iniciar, antes de abrir a porta: as APIs Rust e C\# executam
+\texttt{CREATE TABLE IF NOT EXISTS}, e a Python usa o \texttt{create\_all} do
+SQLAlchemy. Se a criação falha, por exemplo porque o banco ainda está
+iniciando ou porque outra réplica está criando a mesma tabela, a API espera
+2~s e tenta de novo. Cada réplica mantém um \textit{pool} de 20 conexões. Com
+3~APIs e 2~réplicas cada, são até 120 conexões, e por isso o limite do
+PostgreSQL foi elevado de 100 para 300.
+
+\textbf{Gateway e escalabilidade.} O Nginx \cite{nginx:2025} é o único ponto
+de entrada (porta 8080). Ele escolhe a API pelo prefixo da rota
+(\texttt{/rust}, \texttt{/cs} ou \texttt{/py}), retira o prefixo e repassa a
+requisição a um \textit{upstream} com as duas réplicas daquela API. Cada
+\textit{upstream} guarda conexões abertas com as réplicas para reaproveitá-las
+(\texttt{keepalive 64}), em vez de abrir uma conexão TCP nova a cada
+requisição, e tira uma réplica do balanceamento por 5~s depois de 3 falhas
+nesse intervalo.
+
+O algoritmo de balanceamento é o \texttt{least\_conn}: cada requisição vai para
+a réplica que tem menos conexões ativas, isto é, menos requisições em
+andamento naquele instante. A escolha tem três motivos. Primeiro, as
+requisições não custam o mesmo: listar todos os usuários pesa bem mais que
+buscar um por id, e o \textit{round-robin}, que alterna as réplicas sem olhar o
+estado delas, pode deixar uma réplica com várias requisições pesadas seguidas
+enquanto a outra fica ociosa. Segundo, o \texttt{ip\_hash} escolhe a réplica
+pelo IP do cliente, e como o JMeter gera todas as requisições de um único IP,
+todo o tráfego iria para uma réplica só e a segunda não serviria para nada.
+Terceiro, o \texttt{least\_conn} se ajusta sozinho: uma réplica mais lenta ou
+mais ocupada acumula requisições em andamento e passa a receber menos
+requisições novas, sem que seja preciso definir pesos. Como as duas réplicas
+de cada API são idênticas (mesma imagem, 1~CPU e 512~MB), não usamos pesos.
+
+Medimos a distribuição em 30~s de teste com 50 usuários, contando no log do
+Nginx qual réplica atendeu cada requisição. A Python dividiu 50,0\% e 50,0\%
+(12.494 e 12.511 requisições), a Rust 50,1\% e 49,9\% (108.192 e 107.603) e a
+C\# 56\% e 44\% (72.747 e 57.240). A diferença maior na C\# é compatível com o
+algoritmo, que favorece a réplica que termina as requisições antes. Há uma
+ressalva: o bloco \texttt{upstream} não define uma zona de memória
+compartilhada, então cada processo \textit{worker} do Nginx faz a sua própria
+contagem de conexões. Mesmo assim, o resultado foi equilibrado.
+
+\textbf{Contêineres e comunicação.} Cada API e o gateway têm o seu próprio
+\texttt{Dockerfile} (com \textit{build} em múltiplos estágios nas APIs
+compiladas). O \texttt{docker-compose.yml} \cite{docker:2025} sobe o PostgreSQL, duas réplicas de
+cada API, com limite de 1~CPU e 512~MB por réplica, e o gateway, tudo com um
+único \texttt{docker compose up}. Como cada réplica tem 1~CPU, a API Python
+roda com um único \textit{worker} do Uvicorn, ou seja, o mesmo núcleo que o
+Tokio e o Kestrel têm disponível. Não há \textit{broker} de mensagens: a
+comunicação é síncrona, por HTTP com JSON, do cliente ao gateway e do gateway
+às APIs, e cada API fala com o banco pelo seu \textit{pool} de conexões.
+
+\section{Testes e Resultados}
+
+Os testes rodaram no Apache JMeter \cite{jmeter:2025}, uma API de cada vez e
+nas mesmas condições, em um computador com AMD Ryzen 5 5600 (6 núcleos e 12
+\textit{threads}), 16~GB de memória e Windows~11, com Docker Desktop. O JMeter,
+o gateway, o banco e as APIs ficaram na mesma máquina. Antes de testar cada
+API, reiniciamos as suas réplicas e fizemos um aquecimento de 20~s, e a tabela
+era esvaziada a cada degrau. Cada usuário virtual repete o fluxo sem pausa: um
+\texttt{POST}, quatro \texttt{GET} por id, um \texttt{GET} da lista, um
+\texttt{PUT} e um \texttt{DELETE}. São 5 leituras e 3 escritas (62,5\% e
+37,5\%), e o \texttt{DELETE} final mantém a tabela pequena, para a listagem
+custar parecido durante todo o teste. No teste de carga, o número de usuários
+simultâneos subiu em degraus de 5, 10, 25, 50, 100 e 200, cada um por 60~s,
+descartando os 10~s iniciais de subida. No teste de estresse seguimos com 300,
+500, 800, 1.200 e 1.600 usuários, parando se os erros passassem de 20\%. A CPU
+e a memória vieram do \texttt{docker stats}, a cada 2~s, somadas entre as
+réplicas. Como 100\% de CPU é um núcleo, o máximo das duas réplicas é 200\%.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[grafico, ylabel={Tempo médio (ms)}]
+  \addplot table[x=usuarios, y=rust_tempo, col sep=comma] {figuras/carga.csv};
+  \addplot table[x=usuarios, y=cs_tempo,   col sep=comma] {figuras/carga.csv};
+  \addplot table[x=usuarios, y=py_tempo,   col sep=comma] {figuras/carga.csv};
+  \legend{Rust, C\#, Python}
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[grafico, ylabel={Vazão (req/s)},
+    legend style={at={(0.98,0.02)}, anchor=south east}]
+  \addplot table[x=usuarios, y=rust_tput, col sep=comma] {figuras/carga.csv};
+  \addplot table[x=usuarios, y=cs_tput,   col sep=comma] {figuras/carga.csv};
+  \addplot table[x=usuarios, y=py_tput,   col sep=comma] {figuras/carga.csv};
+  \legend{Rust, C\#, Python}
+\end{axis}
+\end{tikzpicture}
+\caption{Teste de carga: tempo médio de resposta e vazão por número de
+  usuários simultâneos}
+\label{fig:carga}
+\end{figure}
+
+A Figura~\ref{fig:carga} mostra o teste de carga. A Rust e a C\# aumentam a
+vazão até cerca de 50 usuários (7.907 e 5.659 req/s) e depois ela para de
+crescer. A Python chega ao limite muito antes, com 5 a 10 usuários, em torno de
+850 req/s, e não ganha nada com mais usuários. Como ninguém espera entre as
+requisições, depois desse ponto o tempo médio cresce na mesma proporção dos
+usuários. Com 200 usuários, a Rust atendeu 7.732 req/s com 25,8~ms, a C\#
+5.446 req/s com 36,6~ms e a Python 847 req/s com 235~ms. A
+Tabela~\ref{tab:resultados} resume esse degrau e o ponto em que cada API
+parou de escalar.
+
+\begin{table}[t]
+\centering
+\caption{Métricas com 200 usuários e ponto em que a vazão parou de crescer}
+\label{tab:resultados}
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{API} & \textbf{Tempo (ms)} & \textbf{Vazão (req/s)} & \textbf{Erros (\%)}
+  & \textbf{CPU (\%)} & \textbf{Mem. (MiB)} & \textbf{Limite (usuários)} \\
+\midrule
+Rust   & 25,8  & 7.732 & 0 & 173 & 13  & $\approx$50 \\
+C\#    & 36,6  & 5.446 & 0 & 188 & 194 & $\approx$50 \\
+Python & 235,2 & 847   & 0 & 188 & 123 & $\approx$5--10 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[grafico, ylabel={Tempo médio (ms)}]
+  \addplot table[x=usuarios, y=rust_tempo, col sep=comma] {figuras/estresse.csv};
+  \addplot table[x=usuarios, y=cs_tempo,   col sep=comma] {figuras/estresse.csv};
+  \addplot table[x=usuarios, y=py_tempo,   col sep=comma] {figuras/estresse.csv};
+  \legend{Rust, C\#, Python}
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[grafico, ylabel={Vazão (req/s)},
+    legend style={at={(0.98,0.5)}, anchor=east}]
+  \addplot table[x=usuarios, y=rust_tput, col sep=comma] {figuras/estresse.csv};
+  \addplot table[x=usuarios, y=cs_tput,   col sep=comma] {figuras/estresse.csv};
+  \addplot table[x=usuarios, y=py_tput,   col sep=comma] {figuras/estresse.csv};
+  \legend{Rust, C\#, Python}
+\end{axis}
+\end{tikzpicture}
+\caption{Teste de estresse: tempo médio de resposta e vazão por número de
+  usuários simultâneos}
+\label{fig:estresse}
+\end{figure}
+
+No estresse (Figura~\ref{fig:estresse}), nenhuma API teve erros, nem com 1.600
+usuários, então o critério de 20\% de erros nunca foi atingido. Por isso o
+limite de cada API foi identificado pela vazão, que parou de crescer, e pelo
+tempo de resposta, que chegou a 218~ms na Rust, 357~ms na C\# e 2.092~ms na
+Python. A vazão ainda caiu um pouco em relação ao pico: 8\% na Rust, 22\% na
+C\# e 19\% na Python. Em CPU, a Python usou quase todo o limite (188\% de
+200\%) já com 5 usuários e a C\# a partir de 25. No pico de vazão, cada
+requisição custou em média cerca de 2~ms de CPU na Python, 0,33~ms na C\# e
+0,22~ms na Rust. A Rust também usou menos memória (7 a 55~MiB, contra 160 a
+274~MiB da C\# e 107 a 168~MiB da Python). Ela, porém, não chegou ao limite de
+CPU das suas réplicas (173\%): o PostgreSQL chegou a cerca de 220\% de CPU e o
+gateway a 105\%. Ou seja, o teto da Rust vem do ambiente como um todo, e não
+só da API.
+
+\section{Conclusão}
+
+Com a mesma infraestrutura e o mesmo cenário de teste, as três APIs tiveram
+resultados bem diferentes. A Rust alcançou cerca de 8,7 vezes a vazão máxima
+da Python e a C\# cerca de 6,2 vezes, e a Rust foi também a que gastou menos
+memória. A Python foi a primeira a chegar ao limite, presa à CPU com um
+\textit{worker} por réplica. O gateway com \texttt{least\_conn} dividiu as
+requisições entre as réplicas, e escalar na horizontal dependeu tanto do
+balanceador quanto da API.
+
+Algumas lições ficaram do trabalho. Para a comparação ser justa, as três APIs
+precisaram das mesmas condições: o mesmo \textit{hash} de senha, o mesmo
+limite de CPU e memória por réplica e um \textit{worker} da Python por núcleo
+disponível. O limite de conexões do banco também precisa acompanhar o número
+de réplicas. E, como nenhuma API chegou a dar erro, o limite só aparece
+olhando a vazão e o tempo de resposta, e não a taxa de falhas.
+
+\begin{thebibliography}{9}
+
+\bibitem[APACHE, 2025]{jmeter:2025}
+APACHE SOFTWARE FOUNDATION. \textbf{Apache JMeter User's Manual}. 2025.
+Disponível em: \url{https://jmeter.apache.org/usermanual/}. Acesso em:
+2 dez. 2026.
+
+\bibitem[DOCKER, 2025]{docker:2025}
+DOCKER INC. \textbf{Docker Compose overview}. 2025. Disponível em:
+\url{https://docs.docker.com/compose/}. Acesso em: 3 dez. 2026.
+
+\bibitem[FIELDING, 2000]{fielding:2000}
+FIELDING, R. T. \textbf{Architectural Styles and the Design of Network-based
+Software Architectures}. 2000. Tese (Doutorado em Information and Computer
+Science) -- University of California, Irvine, 2000.
+
+\bibitem[MICROSOFT, 2025]{aspnet:2025}
+MICROSOFT. \textbf{Documentação do ASP.NET Core}. 2025. Disponível em:
+\url{https://learn.microsoft.com/pt-br/aspnet/core/}. Acesso em: 3 dez. 2026.
+
+\bibitem[NGINX, 2025]{nginx:2025}
+NGINX. \textbf{Module ngx\_http\_upstream\_module}. 2025. Disponível em:
+\url{https://nginx.org/en/docs/http/ngx_http_upstream_module.html}. Acesso em:
+2 dez. 2026.
+
+\bibitem[POSTGRESQL, 2025]{postgres:2025}
+POSTGRESQL GLOBAL DEVELOPMENT GROUP. \textbf{PostgreSQL 16 Documentation}.
+2025. Disponível em: \url{https://www.postgresql.org/docs/16/}. Acesso em:
+2 dez. 2026.
+
+\bibitem[RAMÍREZ, 2025]{fastapi:2025}
+RAMÍREZ, S. \textbf{FastAPI}. 2025. Disponível em:
+\url{https://fastapi.tiangolo.com/}. Acesso em: 3 dez. 2026.
+
+\bibitem[TOKIO, 2025]{axum:2025}
+TOKIO PROJECT. \textbf{axum: web application framework}. 2025. Disponível em:
+\url{https://docs.rs/axum/0.7/axum/}. Acesso em: 3 dez. 2026.
+
+\end{thebibliography}
+
+\end{document}
